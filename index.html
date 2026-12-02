@@ -30,10 +30,12 @@
 </head>
 <body>
 <h1>Family Cam - TV Test</h1>
-<p class="sub">Version 2. Plug in the USB camera, then press Start. If the TV asks to allow the camera or microphone, choose Allow.</p>
+<p class="sub">Version 3. Try A first. If a test hangs, press the browser Refresh button before trying the next one. Plug in the USB camera, then press Start. If the TV asks to allow the camera or microphone, choose Allow.</p>
 
-<button id="startBtn" autofocus>Start test</button>
-<button id="retryBtn" class="secondary">Run again</button>
+<button id="camBtn" autofocus>A. Camera only</button>
+<button id="micBtn">B. Mic only</button>
+<button id="bothBtn">C. Camera + mic</button>
+<button id="startBtn" class="secondary">D. Full HD test</button>
 
 <div id="verdict"><span class="wait">Waiting to start...</span></div>
 
@@ -331,7 +333,7 @@
     if (at.length) {
       setCheck('audio', 'Microphone works', 'wait', 'mic on - say something to confirm');
       startMeter(stream);
-    } else {
+    } else if (note !== 'test cam') {
       setCheck('audio', 'Microphone works', 'fail', 'no audio track');
     }
     setVerdict();
@@ -339,7 +341,15 @@
     loopbackTest(stream);
   }
 
-  function runTest() {
+  var CONSTRAINTS = {
+    cam: { video: true },
+    mic: { audio: true },
+    both: { video: true, audio: true },
+    full: { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true }
+  };
+
+  function runTest(mode) {
+    mode = mode || 'full';
     cleanup();
     $('checks').innerHTML = '';
     results = {};
@@ -349,22 +359,40 @@
     setCheck('audio', 'Microphone works', 'wait', 'asking permission');
     setVerdict();
 
-    var hd = { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true };
+    var hd = CONSTRAINTS[mode];
     var answered = false;
-    log('Asking browser for camera + mic...');
+    log('Test ' + mode + ': asking browser for ' + JSON.stringify(hd));
+    if (mode === 'cam') setCheck('audio', 'Microphone works', 'wait', 'not tested in A');
+    if (mode === 'mic') setCheck('video', 'Camera works', 'wait', 'not tested in B');
     setTimeout(function () {
       if (answered) return;
-      log('No answer from browser after 15 seconds. The permission popup never appeared, or the browser silently blocks camera access for websites.');
-      setCheck('video', 'Camera works', 'fail', 'browser never answered the camera request (15s)');
-      setCheck('audio', 'Microphone works', 'fail', 'browser never answered the mic request (15s)');
+      log('Test ' + mode + ': no answer from browser after 15 seconds. The permission popup never appeared, or the browser silently blocks camera access for websites.');
+      if (mode !== 'mic') setCheck('video', 'Camera works', 'fail', 'test ' + mode + ': browser never answered (15s)');
+      if (mode !== 'cam') setCheck('audio', 'Microphone works', 'fail', 'test ' + mode + ': browser never answered (15s)');
       setVerdict();
     }, 15000);
     getMedia(hd).then(function (s) {
       answered = true;
-      onGotStream(s, 'camera + mic');
+      log('Test ' + mode + ': SUCCESS');
+      if (mode === 'mic') {
+        localStream = s;
+        setCheck('audio', 'Microphone works', 'wait', 'mic on - say something to confirm');
+        startMeter(s);
+        listDevices();
+        setVerdict();
+        return;
+      }
+      onGotStream(s, 'test ' + mode);
     }).catch(function (e1) {
       answered = true;
-      log('Camera + mic request failed: ' + errText(e1));
+      log('Test ' + mode + ' failed: ' + errText(e1));
+      if (mode !== 'full') {
+        if (mode !== 'mic') setCheck('video', 'Camera works', 'fail', errText(e1));
+        if (mode !== 'cam') setCheck('audio', 'Microphone works', 'fail', errText(e1));
+        listDevices();
+        setVerdict();
+        return;
+      }
       // Try each one alone so we know which part is the problem
       getMedia({ video: true }).then(function (s) {
         onGotStream(s, 'camera only');
@@ -389,10 +417,12 @@
     });
   }
 
-  $('startBtn').onclick = runTest;
-  $('retryBtn').onclick = runTest;
+  $('camBtn').onclick = function () { runTest('cam'); };
+  $('micBtn').onclick = function () { runTest('mic'); };
+  $('bothBtn').onclick = function () { runTest('both'); };
+  $('startBtn').onclick = function () { runTest('full'); };
   baseChecks();
-  setTimeout(function () { $('startBtn').focus(); }, 300);
+  setTimeout(function () { $('camBtn').focus(); }, 300);
 })();
 </script>
 </body>
