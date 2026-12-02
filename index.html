@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Family Cam - TV Test</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #111; color: #eee; font-family: Arial, Helvetica, sans-serif; }
+  body { padding: 24px 40px; font-size: 24px; }
+  h1 { font-size: 44px; margin: 0 0 8px 0; }
+  p.sub { color: #aaa; margin: 0 0 20px 0; }
+  .row { display: flex; gap: 32px; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; }
+  button { font-size: 32px; padding: 18px 36px; margin: 0 16px 16px 0; border-radius: 12px; border: 4px solid #444; background: #2a6df4; color: #fff; cursor: pointer; }
+  button:focus, button:hover { border-color: #ffd400; outline: none; }
+  button.secondary { background: #444; }
+  ul.checks { list-style: none; padding: 0; margin: 0; }
+  ul.checks li { padding: 6px 0; border-bottom: 1px solid #222; }
+  .ok { color: #3ddc84; font-weight: bold; }
+  .bad { color: #ff5c5c; font-weight: bold; }
+  .wait { color: #ffd400; font-weight: bold; }
+  video { width: 100%; background: #000; border-radius: 12px; border: 2px solid #333; }
+  .label { font-size: 20px; color: #aaa; margin: 10px 0 4px 0; }
+  #meter { height: 28px; background: #222; border-radius: 8px; overflow: hidden; }
+  #meterFill { height: 100%; width: 0%; background: #3ddc84; }
+  #verdict { font-size: 36px; margin: 16px 0; padding: 16px; border-radius: 12px; background: #1c1c1c; }
+  #log { font-family: Consolas, monospace; font-size: 16px; color: #999; white-space: pre-wrap; max-height: 220px; overflow: auto; background: #0a0a0a; padding: 10px; border-radius: 8px; }
+  #devices { font-size: 18px; color: #ccc; }
+</style>
+</head>
+<body>
+<h1>Family Cam - TV Test</h1>
+<p class="sub">Plug in the USB camera, then press Start. If the TV asks to allow the camera or microphone, choose Allow.</p>
+
+<button id="startBtn" autofocus>Start test</button>
+<button id="retryBtn" class="secondary">Run again</button>
+
+<div id="verdict"><span class="wait">Waiting to start...</span></div>
+
+<div class="row">
+  <div class="col">
+    <ul class="checks" id="checks"></ul>
+    <div class="label">Cameras and microphones found:</div>
+    <div id="devices">(press Start)</div>
+  </div>
+  <div class="col">
+    <div class="label">1. Your camera (local):</div>
+    <video id="localVideo" autoplay playsinline muted></video>
+    <div class="label">Microphone level (talk to test):</div>
+    <div id="meter"><div id="meterFill"></div></div>
+    <div class="label">2. Video sent through a WebRTC call and back (loopback):</div>
+    <video id="remoteVideo" autoplay playsinline muted></video>
+  </div>
+</div>
+
+<div class="label">Details (take a photo of this screen if something fails):</div>
+<div id="log"></div>
+
+<script>
+(function () {
+  var results = {};
+  var localStream = null;
+  var pcA = null, pcB = null;
+  var audioCtx = null, meterTimer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function log(msg) {
+    var el = $('log');
+    var t = new Date().toLocaleTimeString();
+    el.textContent += '[' + t + '] ' + msg + '\n';
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function setCheck(key, label, state, detail) {
+    results[key] = state;
+    var li = $('chk-' + key);
+    if (!li) {
+      li = document.createElement('li');
+      li.id = 'chk-' + key;
+      $('checks').appendChild(li);
+    }
+    var cls = state === 'pass' ? 'ok' : (state === 'fail' ? 'bad' : 'wait');
+    var word = state === 'pass' ? 'PASS' : (state === 'fail' ? 'FAIL' : '...');
+    li.innerHTML = '<span class="' + cls + '">[' + word + ']</span> ' + label +
+      (detail ? ' <span style="color:#888;font-size:18px">- ' + escapeHtml(detail) + '</span>' : '');
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function setVerdict() {
+    var must = ['secure', 'gum', 'video', 'audio', 'rtc', 'loopback'];
+    var anyFail = false, allPass = true;
+    for (var i = 0; i < must.length; i++) {
+      if (results[must[i]] === 'fail') anyFail = true;
+      if (results[must[i]] !== 'pass') allPass = false;
+    }
+    var v = $('verdict');
+    if (allPass) {
+      v.innerHTML = '<span class="ok">GOOD NEWS: this TV can run the family video app in its browser.</span>';
+    } else if (anyFail) {
+      v.innerHTML = '<span class="bad">This TV browser cannot do video calls as-is.</span> ' +
+        '<span style="font-size:24px;color:#ccc">See the FAIL lines below. A laptop or mini PC on HDMI is the fallback.</span>';
+    } else {
+      v.innerHTML = '<span class="wait">Testing...</span>';
+    }
+  }
+
+  function baseChecks() {
+    log('User agent: ' + navigator.userAgent);
+    setCheck('secure', 'Secure page (https)', window.isSecureContext ? 'pass' : 'fail',
+      window.isSecureContext ? '' : 'camera needs https');
+    var hasMD = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    var hasLegacy = !!(navigator.webkitGetUserMedia || navigator.getUserMedia);
+    setCheck('gum', 'Browser allows web pages to ask for the camera',
+      (hasMD || hasLegacy) ? 'pass' : 'fail',
+      hasMD ? 'mediaDevices.getUserMedia' : (hasLegacy ? 'legacy getUserMedia only' : 'not available'));
+    var hasRTC = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection);
+    setCheck('rtc', 'Browser supports WebRTC video calls', hasRTC ? 'pass' : 'fail',
+      hasRTC ? '' : 'RTCPeerConnection missing');
+    setVerdict();
+  }
+
+  function getMedia(constraints) {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      return navigator.mediaDevices.getUserMedia(constraints);
+    }
+    var legacy = navigator.webkitGetUserMedia || navigator.getUserMedia;
+    if (!legacy) return Promise.reject(new Error('getUserMedia not available'));
+    return new Promise(function (resolve, reject) {
+      legacy.call(navigator, constraints, resolve, reject);
+    });
+  }
+
+  function errText(e) {
+    if (!e) return 'unknown error';
+    return (e.name ? e.name + ': ' : '') + (e.message || String(e));
+  }
+
+  function listDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      $('devices').textContent = 'Device list not supported by this browser.';
+      return;
+    }
+    navigator.mediaDevices.enumerateDevices().then(function (devs) {
+      var lines = [];
+      for (var i = 0; i < devs.length; i++) {
+        var d = devs[i];
+        if (d.kind === 'videoinput' || d.kind === 'audioinput') {
+          lines.push((d.kind === 'videoinput' ? 'Camera: ' : 'Mic: ') + (d.label || '(name hidden)'));
+        }
+      }
+      $('devices').innerHTML = lines.length ? escapeHtml(lines.join('\n')).replace(/\n/g, '<br>') : 'None found.';
+      log('Devices: ' + (lines.length ? lines.join(' | ') : 'none'));
+    }).catch(function (e) {
+      $('devices').textContent = 'Could not list devices: ' + errText(e);
+    });
+  }
+
+  function startMeter(stream) {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC || !stream.getAudioTracks().length) return;
+    try {
+      audioCtx = new AC();
+      var src = audioCtx.createMediaStreamSource(stream);
+      var an = audioCtx.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      var buf = new Uint8Array(an.fftSize);
+      var peakSeen = 0;
+      meterTimer = setInterval(function () {
+        an.getByteTimeDomainData(buf);
+        var max = 0;
+        for (var i = 0; i < buf.length; i++) {
+          var v = Math.abs(buf[i] - 128);
+          if (v > max) max = v;
+        }
+        var pct = Math.min(100, Math.round(max / 128 * 300));
+        $('meterFill').style.width = pct + '%';
+        if (pct > 15 && peakSeen < 1) {
+          peakSeen = 1;
+          setCheck('audio', 'Microphone works', 'pass', 'sound detected');
+          setVerdict();
+        }
+      }, 100);
+    } catch (e) {
+      log('Mic meter error: ' + errText(e));
+    }
+  }
+
+  function loopbackTest(stream) {
+    var PC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    if (!PC) return;
+    setCheck('loopback', 'Video can travel through a WebRTC connection', 'wait', 'connecting');
+    try {
+      pcA = new PC({ iceServers: [] });
+      pcB = new PC({ iceServers: [] });
+    } catch (e) {
+      setCheck('loopback', 'Video can travel through a WebRTC connection', 'fail', errText(e));
+      setVerdict();
+      return;
+    }
+    pcA.onicecandidate = function (ev) { if (ev.candidate) pcB.addIceCandidate(ev.candidate).catch(function () {}); };
+    pcB.onicecandidate = function (ev) { if (ev.candidate) pcA.addIceCandidate(ev.candidate).catch(function () {}); };
+
+    var gotRemote = false;
+    function onRemote(remoteStream) {
+      if (gotRemote) return;
+      gotRemote = true;
+      var rv = $('remoteVideo');
+      rv.srcObject = remoteStream;
+      var p = rv.play();
+      if (p && p.catch) p.catch(function () {});
+      var checks = 0;
+      var t = setInterval(function () {
+        checks++;
+        if (rv.videoWidth > 0) {
+          clearInterval(t);
+          setCheck('loopback', 'Video can travel through a WebRTC connection', 'pass',
+            rv.videoWidth + 'x' + rv.videoHeight + ' received');
+          setVerdict();
+        } else if (checks > 100) {
+          clearInterval(t);
+          setCheck('loopback', 'Video can travel through a WebRTC connection', 'fail', 'no frames received in 10s');
+          setVerdict();
+        }
+      }, 100);
+    }
+
+    if ('ontrack' in pcB) {
+      pcB.ontrack = function (ev) {
+        onRemote(ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]));
+      };
+    } else {
+      pcB.onaddstream = function (ev) { onRemote(ev.stream); };
+    }
+
+    if (pcA.addTrack) {
+      stream.getTracks().forEach(function (tr) { pcA.addTrack(tr, stream); });
+    } else {
+      pcA.addStream(stream);
+    }
+
+    pcA.createOffer().then(function (offer) {
+      return pcA.setLocalDescription(offer).then(function () { return pcB.setRemoteDescription(offer); });
+    }).then(function () {
+      return pcB.createAnswer();
+    }).then(function (answer) {
+      return pcB.setLocalDescription(answer).then(function () { return pcA.setRemoteDescription(answer); });
+    }).then(function () {
+      log('Loopback offer/answer complete');
+    }).catch(function (e) {
+      setCheck('loopback', 'Video can travel through a WebRTC connection', 'fail', errText(e));
+      setVerdict();
+    });
+  }
+
+  function internetTest() {
+    var PC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    if (!PC) return;
+    setCheck('stun', 'Can reach the internet for calls (STUN)', 'wait', 'checking');
+    var pc;
+    try {
+      pc = new PC({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    } catch (e) {
+      setCheck('stun', 'Can reach the internet for calls (STUN)', 'fail', errText(e));
+      return;
+    }
+    var found = false;
+    pc.onicecandidate = function (ev) {
+      if (ev.candidate && ev.candidate.candidate && ev.candidate.candidate.indexOf('srflx') !== -1 && !found) {
+        found = true;
+        setCheck('stun', 'Can reach the internet for calls (STUN)', 'pass', 'public address found');
+        pc.close();
+      }
+    };
+    if (pc.createDataChannel) pc.createDataChannel('probe');
+    pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).catch(function (e) {
+      setCheck('stun', 'Can reach the internet for calls (STUN)', 'fail', errText(e));
+    });
+    setTimeout(function () {
+      if (!found) {
+        setCheck('stun', 'Can reach the internet for calls (STUN)', 'fail', 'no reply in 8s (a relay server may be needed)');
+        try { pc.close(); } catch (e) {}
+      }
+    }, 8000);
+  }
+
+  function cleanup() {
+    if (meterTimer) { clearInterval(meterTimer); meterTimer = null; }
+    if (audioCtx) { try { audioCtx.close(); } catch (e) {} audioCtx = null; }
+    if (pcA) { try { pcA.close(); } catch (e) {} pcA = null; }
+    if (pcB) { try { pcB.close(); } catch (e) {} pcB = null; }
+    if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
+    $('localVideo').srcObject = null;
+    $('remoteVideo').srcObject = null;
+    $('meterFill').style.width = '0%';
+  }
+
+  function onGotStream(stream, note) {
+    localStream = stream;
+    var lv = $('localVideo');
+    lv.srcObject = stream;
+    var p = lv.play();
+    if (p && p.catch) p.catch(function () {});
+    var vt = stream.getVideoTracks();
+    var at = stream.getAudioTracks();
+    log('Got stream: ' + vt.length + ' video, ' + at.length + ' audio' + (note ? ' (' + note + ')' : ''));
+    if (vt.length) {
+      var s = vt[0].getSettings ? vt[0].getSettings() : {};
+      setCheck('video', 'Camera works', 'pass', (vt[0].label || 'camera') + (s.width ? ' ' + s.width + 'x' + s.height : ''));
+    } else {
+      setCheck('video', 'Camera works', 'fail', 'no video track');
+    }
+    if (at.length) {
+      setCheck('audio', 'Microphone works', 'wait', 'mic on - say something to confirm');
+      startMeter(stream);
+    } else {
+      setCheck('audio', 'Microphone works', 'fail', 'no audio track');
+    }
+    setVerdict();
+    listDevices();
+    loopbackTest(stream);
+  }
+
+  function runTest() {
+    cleanup();
+    $('checks').innerHTML = '';
+    results = {};
+    baseChecks();
+    internetTest();
+    setCheck('video', 'Camera works', 'wait', 'asking permission');
+    setCheck('audio', 'Microphone works', 'wait', 'asking permission');
+    setVerdict();
+
+    var hd = { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true };
+    getMedia(hd).then(function (s) {
+      onGotStream(s, 'camera + mic');
+    }).catch(function (e1) {
+      log('Camera + mic request failed: ' + errText(e1));
+      // Try each one alone so we know which part is the problem
+      getMedia({ video: true }).then(function (s) {
+        onGotStream(s, 'camera only');
+        setCheck('audio', 'Microphone works', 'fail', 'mic blocked or missing: ' + errText(e1));
+        setVerdict();
+      }).catch(function (e2) {
+        log('Camera-only request failed: ' + errText(e2));
+        setCheck('video', 'Camera works', 'fail', errText(e2));
+        getMedia({ audio: true }).then(function (s) {
+          localStream = s;
+          setCheck('audio', 'Microphone works', 'wait', 'mic on - say something to confirm');
+          startMeter(s);
+          listDevices();
+        }).catch(function (e3) {
+          log('Mic-only request failed: ' + errText(e3));
+          setCheck('audio', 'Microphone works', 'fail', errText(e3));
+          listDevices();
+          setVerdict();
+        });
+        setVerdict();
+      });
+    });
+  }
+
+  $('startBtn').onclick = runTest;
+  $('retryBtn').onclick = runTest;
+  baseChecks();
+  setTimeout(function () { $('startBtn').focus(); }, 300);
+})();
+</script>
+</body>
+</html>
