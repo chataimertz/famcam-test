@@ -6,7 +6,7 @@
 <title>Family Cam - TV Test</title>
 <style>
   html, body { margin: 0; padding: 0; background: #111; color: #eee; font-family: Arial, Helvetica, sans-serif; }
-  body { padding: 24px 40px; font-size: 24px; }
+  body { padding: 16px 40px; font-size: 22px; }
   h1 { font-size: 44px; margin: 0 0 8px 0; }
   p.sub { color: #aaa; margin: 0 0 20px 0; }
   .row { display: flex; gap: 32px; align-items: flex-start; }
@@ -19,18 +19,18 @@
   .ok { color: #3ddc84; font-weight: bold; }
   .bad { color: #ff5c5c; font-weight: bold; }
   .wait { color: #ffd400; font-weight: bold; }
-  video { width: 100%; background: #000; border-radius: 12px; border: 2px solid #333; }
+  video { width: 100%; max-height: 30vh; background: #000; border-radius: 12px; border: 2px solid #333; }
   .label { font-size: 20px; color: #aaa; margin: 10px 0 4px 0; }
   #meter { height: 28px; background: #222; border-radius: 8px; overflow: hidden; }
   #meterFill { height: 100%; width: 0%; background: #3ddc84; }
   #verdict { font-size: 36px; margin: 16px 0; padding: 16px; border-radius: 12px; background: #1c1c1c; }
-  #log { font-family: Consolas, monospace; font-size: 16px; color: #999; white-space: pre-wrap; max-height: 220px; overflow: auto; background: #0a0a0a; padding: 10px; border-radius: 8px; }
+  #log { font-family: Consolas, monospace; font-size: 16px; color: #999; white-space: pre-wrap; max-height: 160px; overflow: auto; background: #0a0a0a; padding: 10px; border-radius: 8px; }
   #devices { font-size: 18px; color: #ccc; }
 </style>
 </head>
 <body>
 <h1>Family Cam - TV Test</h1>
-<p class="sub">Plug in the USB camera, then press Start. If the TV asks to allow the camera or microphone, choose Allow.</p>
+<p class="sub">Version 2. Plug in the USB camera, then press Start. If the TV asks to allow the camera or microphone, choose Allow.</p>
 
 <button id="startBtn" autofocus>Start test</button>
 <button id="retryBtn" class="secondary">Run again</button>
@@ -122,6 +122,18 @@
     var hasRTC = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection);
     setCheck('rtc', 'Browser supports WebRTC video calls', hasRTC ? 'pass' : 'fail',
       hasRTC ? '' : 'RTCPeerConnection missing');
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      navigator.mediaDevices.enumerateDevices().then(function (devs) {
+        var cams = 0, mics = 0;
+        for (var i = 0; i < devs.length; i++) {
+          if (devs[i].kind === 'videoinput') cams++;
+          if (devs[i].kind === 'audioinput') mics++;
+        }
+        log('Before permission: browser sees ' + cams + ' camera(s), ' + mics + ' mic(s)');
+        setCheck('seen', 'Browser can see a camera plugged in', cams > 0 ? 'pass' : 'fail',
+          cams + ' camera(s), ' + mics + ' mic(s)');
+      }).catch(function (e) { log('enumerateDevices error: ' + errText(e)); });
+    }
     setVerdict();
   }
 
@@ -338,9 +350,20 @@
     setVerdict();
 
     var hd = { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true };
+    var answered = false;
+    log('Asking browser for camera + mic...');
+    setTimeout(function () {
+      if (answered) return;
+      log('No answer from browser after 15 seconds. The permission popup never appeared, or the browser silently blocks camera access for websites.');
+      setCheck('video', 'Camera works', 'fail', 'browser never answered the camera request (15s)');
+      setCheck('audio', 'Microphone works', 'fail', 'browser never answered the mic request (15s)');
+      setVerdict();
+    }, 15000);
     getMedia(hd).then(function (s) {
+      answered = true;
       onGotStream(s, 'camera + mic');
     }).catch(function (e1) {
+      answered = true;
       log('Camera + mic request failed: ' + errText(e1));
       // Try each one alone so we know which part is the problem
       getMedia({ video: true }).then(function (s) {
